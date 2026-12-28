@@ -1,8 +1,9 @@
 /* ==========================================================================
    Japan 2027 — ui-events.js
    Sub-tabs:
-   1. Events Directory (dynamic KPIs, search & filters, live Status dropdown,
-      inline Notes, allergy warnings, Map / Set Exact Link / official URL)
+   1. Events Directory (dynamic KPIs, + Add / Edit / Delete Event modal,
+      search & filters, live Status dropdown, inline Notes, allergy warnings,
+      Map / Set Exact Link / official URL)
    2. Luggage & Takkyubin (dynamic Golden Rule banner from state.hotels,
       editable interactive checklist, Scenarios A/B/C, routing matrix,
       station lockers, prohibited items, and carrier/option comparison)
@@ -13,15 +14,18 @@
   'use strict';
 
   const DEFAULT_EVENT_STATUSES = [
+    'High Priority',
     'Confirmed',
     'Booked',
     'Pending',
     'Lottery',
+    'Tracking',
     'Watch',
     'Planned',
     'Optional',
+    'Low Priority',
     'Done',
-    'Skipped'
+    'Skip'
   ];
 
   const ui = {
@@ -82,7 +86,8 @@
       st.events = st.eventsDirectory;
       return st.events;
     }
-    return [];
+    st.events = [];
+    return st.events;
   }
 
   function getHotelsList(st) {
@@ -139,7 +144,7 @@
     if (s.includes('confirm') || s.includes('book') || s.includes('paid') || s.includes('ticket') || s.includes('done')) {
       return 'confirmed';
     }
-    if (s.includes('pend') || s.includes('lotter') || s.includes('watch') || s.includes('wait') || s.includes('due') || s.includes('open')) {
+    if (s.includes('pend') || s.includes('lotter') || s.includes('watch') || s.includes('wait') || s.includes('due') || s.includes('open') || s.includes('track')) {
       return 'pending';
     }
     if (s.includes('skip') || s.includes('cancel') || s.includes('drop') || s.includes('closed')) {
@@ -154,6 +159,7 @@
     if (b === 'pending') return 'status-pending';
     if (b === 'skipped') return 'status-skipped';
     const s = String(status || '').toLowerCase();
+    if (s.includes('high')) return 'status-urgent';
     if (s.includes('opt') || s.includes('info')) return 'status-optional';
     return 'pill-gray';
   }
@@ -282,7 +288,7 @@
           ev.franchise || ev.series || '',
           city,
           ev.venue || ev.locationName || '',
-          ev.dates || ev.date || '',
+          ev.runDates || ev.dates || ev.date || '',
           ev.status || '',
           ev.notes || ev.note || '',
           ev.allergyWarning || ev.allergy || ''
@@ -305,7 +311,7 @@
       const allergy = ev.allergyWarning || ev.allergy || '';
       const city = ev.city || ev.area || ev.region || '';
       const venue = ev.venue || ev.locationName || '';
-      const dates = ev.dates || ev.date || ev.schedule || '';
+      const dates = ev.runDates || ev.dates || ev.date || ev.schedule || '';
       const officialUrl = ev.officialUrl || ev.url || ev.link || '';
       const hasExactLink = Boolean(getCustomEventLink(ev));
       const notesVal = ev.notes != null ? ev.notes : (ev.note || '');
@@ -356,6 +362,7 @@
 
           '<div class="booking-actions">' +
             '<a class="btn btn-soft btn-xs" href="' + escapeHtml(buildEventMapUrl(ev)) + '" target="_blank" rel="noopener noreferrer">🗺️ Map' + (hasExactLink ? ' ✓' : '') + '</a>' +
+            '<button type="button" class="btn btn-secondary btn-xs" data-action="edit-event" data-id="' + escapeHtml(id) + '">✏️ Edit</button>' +
             '<button type="button" class="btn btn-secondary btn-xs" data-action="set-event-link" data-id="' + escapeHtml(id) + '">🔗 Set Exact Link</button>' +
             (officialUrl
               ? ('<a class="btn btn-secondary btn-xs" href="' + escapeHtml(officialUrl) + '" target="_blank" rel="noopener noreferrer">🌐 Official Site</a>')
@@ -404,6 +411,191 @@
       '</div>' +
       '<div id="eventsListHost">' + renderEventCardsHtml(events) + '</div>'
     );
+  }
+
+  /* ------------------------------------------------------------------------
+     Keyboard-Safe Add / Edit Event Modal
+     ------------------------------------------------------------------------ */
+  function openEventModal(eventId) {
+    const st = getState();
+    const events = getEventsList(st);
+    if (!global.App || typeof global.App.openModal !== 'function') return;
+
+    let foundIdx = -1;
+    let ev = null;
+    if (eventId) {
+      for (let i = 0; i < events.length; i += 1) {
+        if (ensureId(events[i], 'ev', i) === eventId) {
+          foundIdx = i;
+          ev = events[i];
+          break;
+        }
+      }
+    }
+    const isEdit = Boolean(ev);
+    const currentStatus = (ev && ev.status) || 'Optional';
+
+    const statusOptions = DEFAULT_EVENT_STATUSES.slice();
+    if (currentStatus && !statusOptions.some(function (s) { return s.toLowerCase() === currentStatus.toLowerCase(); })) {
+      statusOptions.unshift(currentStatus);
+    }
+
+    const statusOptsHtml = statusOptions.map(function (s) {
+      const sel = s.toLowerCase() === currentStatus.toLowerCase() ? ' selected' : '';
+      return '<option value="' + escapeHtml(s) + '"' + sel + '>' + escapeHtml(s) + '</option>';
+    }).join('');
+
+    const bodyHtml =
+      '<form id="eventEditorForm" class="form-grid" novalidate>' +
+        '<div class="field">' +
+          '<label class="field-label" for="evEdName">Event Name *</label>' +
+          '<input id="evEdName" class="input" type="text" required placeholder="e.g. Frieren Pop-Up Store Akihabara" value="' + escapeHtml(ev ? (ev.name || ev.title || '') : '') + '" />' +
+        '</div>' +
+
+        '<div class="form-row">' +
+          '<div class="field">' +
+            '<label class="field-label" for="evEdCity">City / Area</label>' +
+            '<input id="evEdCity" class="input" type="text" placeholder="Tokyo, Sapporo, Fukuoka, Nagasaki…" value="' + escapeHtml(ev ? (ev.city || ev.area || '') : '') + '" />' +
+          '</div>' +
+          '<div class="field">' +
+            '<label class="field-label" for="evEdCategory">Category</label>' +
+            '<input id="evEdCategory" class="input" type="text" placeholder="Pop-Up Shop, Collab Cafe, Exhibition…" value="' + escapeHtml(ev ? (ev.category || ev.type || '') : '') + '" />' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="form-row">' +
+          '<div class="field">' +
+            '<label class="field-label" for="evEdDates">Run Dates / Hours</label>' +
+            '<input id="evEdDates" class="input" type="text" placeholder="e.g. 12 Feb – 16 Feb 2027 (10:00–20:00)" value="' + escapeHtml(ev ? (ev.runDates || ev.dates || ev.date || '') : '') + '" />' +
+          '</div>' +
+          '<div class="field">' +
+            '<label class="field-label" for="evEdStatus">Status</label>' +
+            '<select id="evEdStatus" class="select">' + statusOptsHtml + '</select>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="field">' +
+          '<label class="field-label" for="evEdVenue">Venue / Location</label>' +
+          '<input id="evEdVenue" class="input" type="text" placeholder="Building, floor, or station exit" value="' + escapeHtml(ev ? (ev.venue || ev.locationName || '') : '') + '" />' +
+        '</div>' +
+
+        '<div class="form-row">' +
+          '<div class="field">' +
+            '<label class="field-label" for="evEdUrl">Official Website (optional)</label>' +
+            '<input id="evEdUrl" class="input" type="url" placeholder="https://…" value="' + escapeHtml(ev ? (ev.url || ev.officialUrl || '') : '') + '" />' +
+          '</div>' +
+          '<div class="field">' +
+            '<label class="field-label" for="evEdMapUrl">Exact Google Maps URL (optional)</label>' +
+            '<input id="evEdMapUrl" class="input" type="url" placeholder="https://maps.app.goo.gl/…" value="' + escapeHtml(ev ? getCustomEventLink(ev) : '') + '" />' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="field">' +
+          '<label class="field-label" for="evEdAllergy">⚠️ Allergy Warning (optional)</label>' +
+          '<input id="evEdAllergy" class="input" type="text" placeholder="e.g. Check squid/octopus/dairy in collab menu" value="' + escapeHtml(ev ? (ev.allergy || ev.allergyWarning || '') : '') + '" />' +
+        '</div>' +
+
+        '<div class="field">' +
+          '<label class="field-label" for="evEdNotes">Notes</label>' +
+          '<textarea id="evEdNotes" class="textarea" placeholder="Booking rules, merch targets, walking distance…">' + escapeHtml(ev ? (ev.notes || ev.note || '') : '') + '</textarea>' +
+        '</div>' +
+      '</form>';
+
+    const footHtml =
+      (isEdit
+        ? '<button type="button" id="evEdDeleteBtn" class="btn btn-danger-soft btn-sm" style="margin-right:auto;">🗑️ Delete</button>'
+        : '') +
+      '<button type="button" class="btn btn-secondary btn-sm" data-modal-close="1">Cancel</button>' +
+      '<button type="button" id="evEdSaveBtn" class="btn btn-primary btn-sm">💾 ' + (isEdit ? 'Save Changes' : 'Add Event') + '</button>';
+
+    global.App.openModal({
+      title: isEdit ? '✏️ Edit Event' : '+ Add Event',
+      bodyHtml: bodyHtml,
+      footHtml: footHtml,
+      onOpen: function () {
+        const nameInput = document.getElementById('evEdName');
+        const saveBtn = document.getElementById('evEdSaveBtn');
+        const delBtn = document.getElementById('evEdDeleteBtn');
+        const form = document.getElementById('eventEditorForm');
+
+        if (nameInput && !isEdit) nameInput.focus();
+
+        function save() {
+          const nameVal = nameInput ? nameInput.value.trim() : '';
+          if (!nameVal) {
+            toast('Please enter an event name.', 'warn');
+            if (nameInput) nameInput.focus();
+            return;
+          }
+
+          const urlVal = (document.getElementById('evEdUrl').value || '').trim();
+          const mapUrlVal = (document.getElementById('evEdMapUrl').value || '').trim();
+          if (urlVal && !/^https?:\/\//i.test(urlVal)) {
+            toast('Official Website must start with http:// or https://', 'warn');
+            return;
+          }
+          if (mapUrlVal && !/^https?:\/\//i.test(mapUrlVal)) {
+            toast('Google Maps URL must start with http:// or https://', 'warn');
+            return;
+          }
+
+          const snapshot = events.map(function (item) { return Object.assign({}, item); });
+          const target = isEdit ? ev : { id: makeId('ev') };
+
+          target.name = nameVal;
+          if ('title' in target) target.title = nameVal;
+          target.city = (document.getElementById('evEdCity').value || '').trim();
+          target.category = (document.getElementById('evEdCategory').value || '').trim();
+          target.runDates = (document.getElementById('evEdDates').value || '').trim();
+          target.status = document.getElementById('evEdStatus').value || 'Optional';
+          target.venue = (document.getElementById('evEdVenue').value || '').trim();
+          target.url = urlVal;
+          target.exactLink = mapUrlVal;
+          if ('mapUrl' in target) target.mapUrl = mapUrlVal;
+          target.allergy = (document.getElementById('evEdAllergy').value || '').trim();
+          if ('allergyWarning' in target) target.allergyWarning = target.allergy;
+          target.notes = (document.getElementById('evEdNotes').value || '').trim();
+          if ('note' in target) target.note = target.notes;
+
+          if (!isEdit) {
+            events.unshift(target);
+          }
+
+          if (!persistState()) {
+            st.events = snapshot;
+            toast('Could not save event (storage quota exceeded).', 'error');
+            return;
+          }
+
+          global.App.closeModal();
+          render();
+          toast(isEdit ? 'Event updated.' : 'Event added to directory.', 'success');
+        }
+
+        if (saveBtn) saveBtn.addEventListener('click', save);
+        if (form) {
+          form.addEventListener('submit', function (e) {
+            e.preventDefault();
+            save();
+          });
+        }
+
+        if (delBtn && isEdit && foundIdx >= 0) {
+          delBtn.addEventListener('click', function () {
+            if (!window.confirm('Delete "' + (ev.name || ev.title || 'this event') + '"?')) return;
+            const removed = events.splice(foundIdx, 1);
+            if (!persistState()) {
+              events.splice(foundIdx, 0, removed[0]);
+              toast('Could not delete event.', 'error');
+              return;
+            }
+            global.App.closeModal();
+            render();
+            toast('Event deleted.', 'success');
+          });
+        }
+      }
+    });
   }
 
   function openSetEventLinkModal(eventId) {
@@ -770,6 +962,9 @@
           '<h2 class="view-title">Events &amp; Luggage</h2>' +
           '<p class="view-sub">Pop-culture directory, live status/notes &amp; Yamato Takkyubin logistics</p>' +
         '</div>' +
+        (ui.activeTab === 'events'
+          ? '<button type="button" class="btn btn-primary btn-sm" data-action="add-event">+ Add Event</button>'
+          : '') +
       '</div>' +
       '<div class="subtabs" role="tablist" aria-label="Events and luggage sections">' +
         '<button type="button" class="subtab-btn' + (ui.activeTab === 'events' ? ' active' : '') + '" data-action="switch-tab" data-tab="events" role="tab" aria-selected="' + (ui.activeTab === 'events' ? 'true' : 'false') + '">🎟️ Events Directory (' + evCount + ')</button>' +
@@ -824,6 +1019,10 @@
         if (action === 'switch-tab') {
           ui.activeTab = btn.getAttribute('data-tab') === 'luggage' ? 'luggage' : 'events';
           render();
+        } else if (action === 'add-event') {
+          openEventModal(null);
+        } else if (action === 'edit-event') {
+          openEventModal(btn.getAttribute('data-id'));
         } else if (action === 'ev-filter') {
           ui.filterStatus = btn.getAttribute('data-status') || 'all';
           rootEl.querySelectorAll('[data-action="ev-filter"]').forEach(function (el) {
@@ -938,6 +1137,7 @@
 
   global.UIEvents = {
     init: init,
-    render: render
+    render: render,
+    openEventModal: openEventModal
   };
 })(window);
