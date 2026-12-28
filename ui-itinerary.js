@@ -522,7 +522,8 @@
     const mapped = stops.map(function (s, idx) {
       return Object.assign({}, s, {
         id: getStopId(s, idx),
-        displayNum: idx + 1
+        displayNum: idx + 1,
+        mapUrl: buildMapsLink(s)
       });
     });
 
