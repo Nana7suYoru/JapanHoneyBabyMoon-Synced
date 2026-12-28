@@ -2,12 +2,13 @@
    Japan 2027 — app.js
    Core application controller:
    - Versioned localStorage state manager (saveState() returns true/false)
-   - Rolling Change History & Undo stack (25 snapshots, attachment-safe)
+   - Persistent Theme manager (Auto / Light / Dark via jhb2027_theme_v1)
+   - Rolling Change History & Undo stack (12 snapshots, attachment-safe)
    - Lock/Unlock flow via TripCrypto.decryptFromUrl('./data.enc.json')
    - Shared Modal, Toast (with inline Undo action), Clipboard, and Tab Router
    - Top-bar Allergy Card (JP + EN, Full-Screen toggle, Copy JP, waiter phrases)
    - Top-bar Alerts (deferred sorting snapshot, Browser Notification test, .ics export)
-   - Top-bar Sync hook & PWA / Sync tab (Google Sheet Sync + History + Export + Reset)
+   - Top-bar Sync hook & PWA / Sync tab (Appearance + Sync + History + Export + Reset)
    - Service Worker registration and bootApp()
    Zero plaintext trip data in source.
    ========================================================================== */
@@ -18,6 +19,7 @@
   const STATE_STORAGE_KEY = 'jhb2027_state_v8';
   const STATE_SCHEMA_VERSION = 8;
   const HISTORY_STORAGE_KEY = 'jhb2027_history_v1';
+  const THEME_STORAGE_KEY = 'jhb2027_theme_v1';
   const MAX_HISTORY_ENTRIES = 12;
 
   const runtime = {
@@ -30,14 +32,108 @@
     activeSlotLabel: '',
     modalCleanup: null,
     booted: false,
-    swStatus: 'Checking…'
+    swStatus: 'Checking…',
+    themePref: 'auto',
+    resolvedTheme: 'light'
   };
 
   let dom = {};
+  let themeMediaQuery = null;
 
   function qs(id) {
     return document.getElementById(id);
   }
+
+  /* ------------------------------------------------------------------------
+     Theme Manager (Auto / Light / Dark) — persists across vault resets
+     ------------------------------------------------------------------------ */
+  function normalizeThemePref(val) {
+    return val === 'light' || val === 'dark' || val === 'auto' ? val : 'auto';
+  }
+
+  function loadThemePreference() {
+    try {
+      return normalizeThemePref(localStorage.getItem(THEME_STORAGE_KEY));
+    } catch (_) {
+      return 'auto';
+    }
+  }
+
+  function resolveTheme(pref) {
+    if (pref === 'light' || pref === 'dark') return pref;
+    if (global.matchMedia && global.matchMedia('(prefers-color-scheme: dark)').matches) {
+      return 'dark';
+    }
+    return 'light';
+  }
+
+  function formatThemeBadgeText(pref, resolved) {
+    const capResolved = resolved === 'dark' ? 'Dark' : 'Light';
+    if (pref === 'auto') return 'Auto (' + capResolved + ')';
+    return capResolved;
+  }
+
+  function updateThemeControlsUi() {
+    const badge = qs('themeActiveBadge');
+    if (badge) {
+      badge.textContent = formatThemeBadgeText(runtime.themePref, runtime.resolvedTheme);
+    }
+    document.querySelectorAll('[data-theme-choice]').forEach(function (btn) {
+      const choice = btn.getAttribute('data-theme-choice');
+      const isAct = choice === runtime.themePref;
+      btn.classList.toggle('active', isAct);
+      btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    });
+  }
+
+  function applyTheme(pref, options) {
+    const opts = options || {};
+    const normalized = normalizeThemePref(pref);
+    const resolved = resolveTheme(normalized);
+
+    runtime.themePref = normalized;
+    runtime.resolvedTheme = resolved;
+
+    if (opts.persist !== false) {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, normalized);
+      } catch (_) {}
+    }
+
+    if (document.documentElement) {
+      document.documentElement.setAttribute('data-theme', resolved);
+      document.documentElement.setAttribute('data-theme-pref', normalized);
+    }
+
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', resolved === 'dark' ? '#0f172a' : '#3730A3');
+    }
+
+    updateThemeControlsUi();
+    return resolved;
+  }
+
+  function initTheme() {
+    applyTheme(loadThemePreference(), { persist: false });
+
+    if (!themeMediaQuery && global.matchMedia) {
+      themeMediaQuery = global.matchMedia('(prefers-color-scheme: dark)');
+      const onSystemChange = function () {
+        if (runtime.themePref === 'auto') {
+          applyTheme('auto', { persist: false });
+        }
+      };
+      if (typeof themeMediaQuery.addEventListener === 'function') {
+        themeMediaQuery.addEventListener('change', onSystemChange);
+      } else if (typeof themeMediaQuery.addListener === 'function') {
+        themeMediaQuery.addListener(onSystemChange);
+      }
+    }
+  }
+
+  /* Apply saved/system theme immediately so Lock Screen matches on first paint */
+  initTheme();
 
   /* ------------------------------------------------------------------------
      Shared Utilities
@@ -470,7 +566,7 @@
   function closeModal() {
     if (!dom.modalBackdrop || !dom.modalDialog) return;
     dom.modalBackdrop.classList.add('hidden');
-    dom.modalDialog.classList.remove('fs-mode', 'modal-lg');
+    dom.modalDialog.classList.remove('fs-mode', 'modal-lg', 'is-allergy-modal');
     if (dom.modalHead) dom.modalHead.classList.remove('is-allergy');
     if (dom.modalHeadActions) dom.modalHeadActions.innerHTML = '';
     if (dom.modalBody) dom.modalBody.innerHTML = '';
@@ -493,6 +589,7 @@
     if (dom.modalTitle) dom.modalTitle.textContent = opts.title || 'Details';
     if (dom.modalHead) dom.modalHead.classList.toggle('is-allergy', Boolean(opts.isAllergy));
     if (dom.modalDialog) {
+      dom.modalDialog.classList.toggle('is-allergy-modal', Boolean(opts.isAllergy));
       dom.modalDialog.classList.toggle('fs-mode', Boolean(opts.fullScreen));
       dom.modalDialog.classList.toggle('modal-lg', opts.size === 'lg');
     }
@@ -933,8 +1030,41 @@
   }
 
   /* ------------------------------------------------------------------------
-     Tab 5: GitHub PWA / Sync (Google Sheet Sync + History + Export + Reset)
+     Tab 5: GitHub PWA / Sync (Appearance + Sync + History + Export + Reset)
      ------------------------------------------------------------------------ */
+  function renderAppearanceCardHtml() {
+    const pref = runtime.themePref;
+    const badgeText = formatThemeBadgeText(pref, runtime.resolvedTheme);
+
+    function btnHtml(choice, icon, label) {
+      const isAct = pref === choice;
+      return (
+        '<button type="button" class="theme-seg-btn' + (isAct ? ' active' : '') + '" ' +
+          'data-theme-choice="' + choice + '" aria-pressed="' + (isAct ? 'true' : 'false') + '">' +
+          '<span aria-hidden="true">' + icon + '</span>' +
+          '<span>' + label + '</span>' +
+        '</button>'
+      );
+    }
+
+    return (
+      '<section class="card" style="margin-bottom:12px;">' +
+        '<div class="card-head">' +
+          '<h3 class="card-title">🎨 Appearance &amp; Theme</h3>' +
+          '<span id="themeActiveBadge" class="pill pill-indigo">' + escapeHtml(badgeText) + '</span>' +
+        '</div>' +
+        '<div class="card-body">' +
+          '<div class="theme-seg" role="group" aria-label="Color theme">' +
+            btnHtml('auto', '🖥️', 'Auto') +
+            btnHtml('light', '☀️', 'Light') +
+            btnHtml('dark', '🌙', 'Dark') +
+          '</div>' +
+          '<p class="small muted" style="margin-top:9px;">Saved separately from trip data so it persists across vault resets and applies on the lock screen. Allergy &amp; Taxi cards always stay high-contrast light/red for readability.</p>' +
+        '</div>' +
+      '</section>'
+    );
+  }
+
   function renderHistoryCardHtml() {
     const history = loadHistory();
     let bodyInner = '';
@@ -992,7 +1122,7 @@
       '<div class="view-head">' +
         '<div>' +
           '<h2 class="view-title">PWA, Vault &amp; Sync</h2>' +
-          '<p class="view-sub">Two-way Google Sheet sync, change history undo, encrypted vault export &amp; backups</p>' +
+          '<p class="view-sub">Theme settings, two-way Google Sheet sync, change history undo, encrypted vault export &amp; backups</p>' +
         '</div>' +
       '</div>' +
 
@@ -1021,13 +1151,16 @@
 
       (summaryPills ? ('<div class="row-wrap" style="margin-bottom:14px;">' + summaryPills + '</div>') : '') +
 
-      /* Card 0: Google Sheet Two-Way Sync (mounted by sync.js) */
+      /* Card 0: Appearance & Theme (Auto / Light / Dark) */
+      renderAppearanceCardHtml() +
+
+      /* Card 1: Google Sheet Two-Way Sync (mounted by sync.js) */
       '<div id="syncBridgeHost"></div>' +
 
-      /* Card 0.5: Change History & Undo */
+      /* Card 2: Change History & Undo */
       renderHistoryCardHtml() +
 
-      /* Card 1: Export Encrypted data.enc.json */
+      /* Card 3: Export Encrypted data.enc.json */
       '<section class="card">' +
         '<div class="card-head">' +
           '<h3 class="card-title">🔐 Export Encrypted data.enc.json (GitHub Pages Ready)</h3>' +
@@ -1053,7 +1186,7 @@
         '</div>' +
       '</section>' +
 
-      /* Card 2: Plaintext JSON Backup & Import */
+      /* Card 4: Plaintext JSON Backup & Import */
       '<section class="card">' +
         '<div class="card-head">' +
           '<h3 class="card-title">💾 Plaintext JSON Backup &amp; Import</h3>' +
@@ -1069,19 +1202,28 @@
         '</div>' +
       '</section>' +
 
-      /* Card 3: Danger Zone (Reset & Lock) */
+      /* Card 5: Danger Zone (Reset & Lock) */
       '<section class="card danger-zone">' +
         '<div class="card-head" style="background:transparent;border-bottom-color:var(--crimson-border);">' +
           '<h3 class="card-title" style="color:var(--crimson-dark);">⚠️ Reset &amp; Session Controls</h3>' +
         '</div>' +
         '<div class="card-body">' +
-          '<p class="small" style="color:var(--crimson-dark);margin-bottom:12px;">Reset discards local browser edits and reloads the clean state from your decrypted <code>data.enc.json</code>. Your Google Sheet sync URL/token will remain saved.</p>' +
+          '<p class="small" style="color:var(--crimson-dark);margin-bottom:12px;">Reset discards local browser edits and reloads the clean state from your decrypted <code>data.enc.json</code>. Your theme preference and Google Sheet sync URL/token will remain saved.</p>' +
           '<div class="row-wrap">' +
             '<button id="syncResetBtn" type="button" class="btn btn-danger-soft btn-sm">🔄 Reset Local Edits to Vault</button>' +
             '<button id="syncLockBtn" type="button" class="btn btn-danger btn-sm">🔒 Lock App Now</button>' +
           '</div>' +
         '</div>' +
       '</section>';
+
+    /* Bind Appearance / Theme buttons */
+    host.querySelectorAll('[data-theme-choice]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const choice = btn.getAttribute('data-theme-choice');
+        const resolved = applyTheme(choice, { persist: true });
+        toast('Theme set to ' + formatThemeBadgeText(choice, resolved) + '.', 'success');
+      });
+    });
 
     if (global.TripSync && typeof global.TripSync.mountPanel === 'function') {
       global.TripSync.mountPanel(qs('syncBridgeHost'));
@@ -1410,6 +1552,8 @@
     if (runtime.booted) return;
     runtime.booted = true;
 
+    initTheme();
+
     dom = {
       lockScreen: qs('lockScreen'),
       unlockForm: qs('unlockForm'),
@@ -1513,9 +1657,13 @@
   global.App = {
     STATE_STORAGE_KEY: STATE_STORAGE_KEY,
     STATE_SCHEMA_VERSION: STATE_SCHEMA_VERSION,
+    THEME_STORAGE_KEY: THEME_STORAGE_KEY,
     getState: getState,
     saveState: saveState,
     applyRemoteState: applyRemoteState,
+    getTheme: function () { return runtime.themePref; },
+    getResolvedTheme: function () { return runtime.resolvedTheme; },
+    setTheme: function (pref) { return applyTheme(pref, { persist: true }); },
     getHistory: loadHistory,
     getLastHistoryId: getLastHistoryId,
     restoreHistory: restoreHistory,

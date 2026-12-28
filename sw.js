@@ -1,10 +1,10 @@
 /* ==========================================================================
-   Japan 2027 — Service Worker (jhb2027-v8-mod-10)
+   Japan 2027 — Service Worker (jhb2027-v8-mod-11)
    Cache-first app shell | Network-first vector tiles, Photon API & vault
    ========================================================================== */
 
-const CACHE_SHELL = 'jhb2027-v8-mod-10';
-const CACHE_RUNTIME = 'jhb2027-v8-mod-runtime-10';
+const CACHE_SHELL = 'jhb2027-v8-mod-11';
+const CACHE_RUNTIME = 'jhb2027-v8-mod-runtime-11';
 const RUNTIME_MAX_ENTRIES = 300;
 
 const SHELL_ASSETS = [
