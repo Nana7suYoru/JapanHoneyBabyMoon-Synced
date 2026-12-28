@@ -1,10 +1,10 @@
 /* ==========================================================================
    Japan 2027 — map.js
-   Smart Hybrid Map: Leaflet 1.9.4 + OpenStreetMap (default when online,
-   unpkg.com -> fallback cdn.jsdelivr.net) with automatic fallback to a
-   pan/zoom Offline SVG Japan Route Map.
+   Smart Hybrid Map: MapLibre GL JS 5.1.0 + OpenFreeMap Vector Street Map
+   (English + Japanese bilingual labels, no API key required, unpkg -> jsDelivr)
+   with automatic fallback to a pan/zoom Offline SVG Japan Route Map.
 
-   - Never flips toolbar text or hides #mapSvgHost until Leaflet is ready.
+   - Never flips toolbar text or hides #mapSvgHost until MapLibre is ready.
    - Groups co-located stops (~15m / ~0.00015 deg) into combined pill pins
      (e.g., "3–4" or "3,4") with top-docked switcher tabs (#3, #4),
      Prev/Next controls, and automatic cycling on repeat taps in BOTH modes.
@@ -14,23 +14,24 @@
   'use strict';
 
   const CLUSTER_DEG_THRESHOLD = 0.00015; /* ~15m */
-  const CDN_TIMEOUT_MS = 6500;
+  const CDN_TIMEOUT_MS = 7500;
 
-  const LEAFLET_CDNS = [
+  const MAPLIBRE_CDNS = [
     {
       name: 'unpkg',
-      css: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
-      js: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'
+      css: 'https://unpkg.com/maplibre-gl@5.1.0/dist/maplibre-gl.css',
+      js: 'https://unpkg.com/maplibre-gl@5.1.0/dist/maplibre-gl.js'
     },
     {
       name: 'jsDelivr',
-      css: 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css',
-      js: 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js'
+      css: 'https://cdn.jsdelivr.net/npm/maplibre-gl@5.1.0/dist/maplibre-gl.css',
+      js: 'https://cdn.jsdelivr.net/npm/maplibre-gl@5.1.0/dist/maplibre-gl.js'
     }
   ];
 
-  const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-  const OSM_ATTRIBUTION = '&copy; OpenStreetMap contributors';
+  const OPENFREEMAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+  const ROUTE_SOURCE_ID = 'trip-route-src';
+  const ROUTE_LAYER_ID = 'trip-route-line';
 
   /* Simplified Japan coastline polygons [lat, lng] for offline SVG context */
   const JAPAN_SHAPES = [
@@ -102,12 +103,12 @@
   /* Internal state */
   const state = {
     initialized: false,
-    activeMode: 'svg', /* 'svg' | 'leaflet' — stays 'svg' until Leaflet is 100% ready */
-    leafletState: 'idle', /* 'idle' | 'loading' | 'ready' | 'failed' */
-    leafletLoadPromise: null,
-    leafletMap: null,
-    leafletLayerGroup: null,
-    leafletMarkerMap: new Map(),
+    activeMode: 'svg', /* 'svg' | 'leaflet' (kept as 'leaflet' token for API compat) */
+    glState: 'idle', /* 'idle' | 'loading' | 'ready' | 'failed' */
+    glLoadPromise: null,
+    glMap: null,
+    glStyleLoaded: false,
+    glMarkerMap: new Map(),
 
     stops: [],
     clusters: [],
@@ -193,7 +194,7 @@
         notes: s.notes || s.note || s.description || '',
         category: s.category || s.type || '',
         urgent: Boolean(s.urgent || s.isUrgent || s.allergyWarning),
-        isHotel: Boolean(s.isHotel || s.type === 'hotel' || s.category === 'hotel'),
+        isHotel: Boolean(s.isHotel || s.type === 'hotel' || s.category === 'hotel' || s.cat === 'hotel'),
         mapUrl: s.mapUrl || s.exactLink || s.googleMapsUrl || '',
         url: s.url || s.officialUrl || '',
         lat: c.lat,
@@ -291,37 +292,37 @@
 
   /* ------------------------------------------------------------------------
      UI Sync: Toolbar Button, Status Pill & Host Visibility
-     Critical: NEVER hides #mapSvgHost or flips button text until Leaflet
+     Critical: NEVER hides #mapSvgHost or flips button text until MapLibre
      is genuinely initialized and ready.
      ------------------------------------------------------------------------ */
   function syncToolbarUI() {
     if (!dom.modeBtn || !dom.statusEl || !dom.svgHost || !dom.leafletHost) return;
 
-    const leafletReady = state.leafletState === 'ready' && Boolean(state.leafletMap);
-    const showingLeaflet = state.activeMode === 'leaflet' && leafletReady;
+    const glReady = state.glState === 'ready' && Boolean(state.glMap);
+    const showingGl = state.activeMode === 'leaflet' && glReady;
 
-    if (showingLeaflet) {
+    if (showingGl) {
       dom.leafletHost.classList.remove('hidden');
       dom.svgHost.classList.add('hidden');
       if (dom.svgControls) dom.svgControls.classList.add('hidden');
       dom.modeBtn.textContent = '🗺️ Switch to Offline SVG';
       dom.modeBtn.disabled = false;
       dom.statusEl.className = 'map-status is-online';
-      dom.statusEl.textContent = 'Street Map (OSM)';
+      dom.statusEl.textContent = 'Street Map (EN+JP)';
       return;
     }
 
-    /* Always keep SVG visible whenever Leaflet is not active/ready */
+    /* Always keep SVG visible whenever Street Map is not active/ready */
     dom.svgHost.classList.remove('hidden');
     dom.leafletHost.classList.add('hidden');
     if (dom.svgControls) dom.svgControls.classList.remove('hidden');
 
-    if (state.leafletState === 'loading') {
+    if (state.glState === 'loading') {
       dom.modeBtn.textContent = '⏳ Loading Street Map…';
       dom.modeBtn.disabled = true;
       dom.statusEl.className = 'map-status is-loading';
       dom.statusEl.textContent = 'Offline SVG active';
-    } else if (leafletReady) {
+    } else if (glReady) {
       dom.modeBtn.textContent = '🌍 Switch to Street Map';
       dom.modeBtn.disabled = false;
       dom.statusEl.className = 'map-status is-online';
@@ -340,17 +341,17 @@
   }
 
   /* ------------------------------------------------------------------------
-     Dynamic Leaflet 1.9.4 Loader (unpkg.com -> fallback cdn.jsdelivr.net)
+     Dynamic MapLibre GL JS 5.1.0 Loader (unpkg.com -> fallback cdn.jsdelivr.net)
      ------------------------------------------------------------------------ */
   function loadStylesheet(href, timeoutMs) {
     return new Promise(function (resolve, reject) {
-      const existing = document.querySelector('link[data-leaflet-css="1"]');
+      const existing = document.querySelector('link[data-maplibre-css="1"]');
       if (existing) existing.remove();
 
       const link = document.createElement('link');
       link.rel = 'stylesheet';
       link.href = href;
-      link.setAttribute('data-leaflet-css', '1');
+      link.setAttribute('data-maplibre-css', '1');
 
       let done = false;
       const timer = setTimeout(function () {
@@ -379,13 +380,13 @@
 
   function loadScript(src, timeoutMs) {
     return new Promise(function (resolve, reject) {
-      const existing = document.querySelector('script[data-leaflet-js="1"]');
+      const existing = document.querySelector('script[data-maplibre-js="1"]');
       if (existing) existing.remove();
 
       const script = document.createElement('script');
       script.src = src;
       script.async = true;
-      script.setAttribute('data-leaflet-js', '1');
+      script.setAttribute('data-maplibre-js', '1');
 
       let done = false;
       const timer = setTimeout(function () {
@@ -399,10 +400,10 @@
         if (done) return;
         done = true;
         clearTimeout(timer);
-        if (typeof global.L !== 'undefined' && typeof global.L.map === 'function') {
-          resolve(global.L);
+        if (typeof global.maplibregl !== 'undefined' && typeof global.maplibregl.Map === 'function') {
+          resolve(global.maplibregl);
         } else {
-          reject(new Error('Leaflet global missing after load'));
+          reject(new Error('MapLibre global missing after load'));
         }
       };
       script.onerror = function () {
@@ -416,29 +417,70 @@
     });
   }
 
-  async function ensureLeafletLoaded() {
-    if (state.leafletState === 'ready' && state.leafletMap) {
+  /* Apply English + Japanese stacked labels to all named symbol layers */
+  function applyBilingualLabels(map) {
+    if (!map || typeof map.getStyle !== 'function') return;
+    const style = map.getStyle();
+    if (!style || !Array.isArray(style.layers)) return;
+
+    const enExpr = ['coalesce', ['get', 'name:en'], ['get', 'name:latin'], ['get', 'name'], ''];
+    const jpExpr = ['coalesce', ['get', 'name:ja'], ['get', 'name:nonlatin'], ['get', 'name'], ''];
+
+    const stackedPointExpr = [
+      'case',
+      ['all', ['!=', enExpr, ''], ['!=', jpExpr, ''], ['!=', enExpr, jpExpr]],
+      ['concat', enExpr, '\n', jpExpr],
+      enExpr
+    ];
+
+    const inlineRoadExpr = [
+      'case',
+      ['all', ['!=', enExpr, ''], ['!=', jpExpr, ''], ['!=', enExpr, jpExpr]],
+      ['concat', enExpr, ' · ', jpExpr],
+      enExpr
+    ];
+
+    for (let i = 0; i < style.layers.length; i += 1) {
+      const layer = style.layers[i];
+      if (!layer || layer.type !== 'symbol' || !layer.layout || !layer.layout['text-field']) {
+        continue;
+      }
+      const tfStr = JSON.stringify(layer.layout['text-field']);
+      /* Skip pure route shields / house numbers that don't display place names */
+      if (tfStr.indexOf('name') === -1) continue;
+
+      const isLine = layer.layout['symbol-placement'] === 'line';
+      try {
+        map.setLayoutProperty(layer.id, 'text-field', isLine ? inlineRoadExpr : stackedPointExpr);
+      } catch (_) {
+        /* ignore layers that reject runtime text-field updates */
+      }
+    }
+  }
+
+  async function ensureMapLibreLoaded() {
+    if (state.glState === 'ready' && state.glMap) {
       return true;
     }
-    if (state.leafletLoadPromise) {
-      return state.leafletLoadPromise;
+    if (state.glLoadPromise) {
+      return state.glLoadPromise;
     }
     if (!navigator.onLine) {
-      state.leafletState = 'failed';
+      state.glState = 'failed';
       state.activeMode = 'svg';
       syncToolbarUI();
       return false;
     }
 
-    state.leafletState = 'loading';
+    state.glState = 'loading';
     syncToolbarUI();
 
-    state.leafletLoadPromise = (async function () {
+    state.glLoadPromise = (async function () {
       try {
-        if (typeof global.L === 'undefined' || typeof global.L.map !== 'function') {
+        if (typeof global.maplibregl === 'undefined' || typeof global.maplibregl.Map !== 'function') {
           let loaded = false;
-          for (let i = 0; i < LEAFLET_CDNS.length; i += 1) {
-            const cdn = LEAFLET_CDNS[i];
+          for (let i = 0; i < MAPLIBRE_CDNS.length; i += 1) {
+            const cdn = MAPLIBRE_CDNS[i];
             try {
               await Promise.all([
                 loadStylesheet(cdn.css, CDN_TIMEOUT_MS),
@@ -451,54 +493,57 @@
             }
           }
           if (!loaded) {
-            throw new Error('All Leaflet CDNs failed or timed out');
+            throw new Error('All MapLibre CDNs failed or timed out');
           }
         }
 
-        initLeafletInstance();
-        state.leafletState = 'ready';
+        initMapLibreInstance();
+        state.glState = 'ready';
         state.activeMode = 'leaflet';
         syncToolbarUI();
-        renderLeafletLayers();
+        renderGlLayers();
         setTimeout(function () {
           invalidateSize();
           fitRoute();
-        }, 60);
+        }, 80);
         return true;
       } catch (_) {
-        state.leafletState = 'failed';
+        state.glState = 'failed';
         state.activeMode = 'svg';
         syncToolbarUI();
         return false;
       } finally {
-        state.leafletLoadPromise = null;
+        state.glLoadPromise = null;
       }
     })();
 
-    return state.leafletLoadPromise;
+    return state.glLoadPromise;
   }
 
-  function initLeafletInstance() {
-    if (state.leafletMap || !dom.leafletHost) return;
-    const L = global.L;
-    const map = L.map(dom.leafletHost, {
-      zoomControl: true,
-      attributionControl: true,
-      preferCanvas: false
+  function initMapLibreInstance() {
+    if (state.glMap || !dom.leafletHost) return;
+    const ml = global.maplibregl;
+    const map = new ml.Map({
+      container: dom.leafletHost,
+      style: OPENFREEMAP_STYLE_URL,
+      center: [139.7671, 35.6812], /* [lng, lat] */
+      zoom: 5.5,
+      attributionControl: true
     });
 
-    L.tileLayer(OSM_TILE_URL, {
-      maxZoom: 19,
-      attribution: OSM_ATTRIBUTION
-    }).addTo(map);
+    map.addControl(new ml.NavigationControl({ showCompass: false }), 'top-left');
 
-    map.setView([35.6812, 139.7671], 6);
+    map.on('style.load', function () {
+      state.glStyleLoaded = true;
+      applyBilingualLabels(map);
+      updateGlRouteLine();
+    });
+
     map.on('click', function () {
       closePopup();
     });
 
-    state.leafletMap = map;
-    state.leafletLayerGroup = L.layerGroup().addTo(map);
+    state.glMap = map;
   }
 
   /* ------------------------------------------------------------------------
@@ -659,17 +704,16 @@
   }
 
   function updateActivePinHighlight() {
-    /* Leaflet markers */
-    state.leafletMarkerMap.forEach(function (marker, clId) {
+    /* MapLibre markers */
+    state.glMarkerMap.forEach(function (marker, clId) {
       const el = marker.getElement();
       if (!el) return;
+      const isAct = clId === state.activeClusterId;
       const pinEl = el.querySelector('.pin-marker, .pin-cluster-pill');
       if (pinEl) {
-        pinEl.classList.toggle('is-active', clId === state.activeClusterId);
+        pinEl.classList.toggle('is-active', isAct);
       }
-      if (typeof marker.setZIndexOffset === 'function') {
-        marker.setZIndexOffset(clId === state.activeClusterId ? 500 : 0);
-      }
+      el.style.zIndex = isAct ? '10' : '1';
     });
 
     /* SVG markers */
@@ -682,27 +726,66 @@
   }
 
   /* ------------------------------------------------------------------------
-     Leaflet Rendering
+     MapLibre GL JS Rendering (Route Polyline + Clustered Pin Markers)
      ------------------------------------------------------------------------ */
-  function renderLeafletLayers() {
-    if (!state.leafletMap || !state.leafletLayerGroup || typeof global.L === 'undefined') return;
-    const L = global.L;
+  function updateGlRouteLine() {
+    if (!state.glMap || !state.glStyleLoaded) return;
+    const map = state.glMap;
 
-    state.leafletLayerGroup.clearLayers();
-    state.leafletMarkerMap.clear();
+    const coords = state.stops.length >= 2
+      ? state.stops.map(function (s) { return [s.lng, s.lat]; })
+      : [];
+
+    const geojson = {
+      type: 'Feature',
+      geometry: {
+        type: 'LineString',
+        coordinates: coords
+      }
+    };
+
+    try {
+      const existing = map.getSource(ROUTE_SOURCE_ID);
+      if (existing) {
+        existing.setData(geojson);
+        return;
+      }
+      map.addSource(ROUTE_SOURCE_ID, {
+        type: 'geojson',
+        data: geojson
+      });
+      map.addLayer({
+        id: ROUTE_LAYER_ID,
+        type: 'line',
+        source: ROUTE_SOURCE_ID,
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round'
+        },
+        paint: {
+          'line-color': '#3730A3',
+          'line-width': 3,
+          'line-opacity': 0.78,
+          'line-dasharray': [2, 2]
+        }
+      });
+    } catch (_) {
+      /* ignore if style is mid-reload */
+    }
+  }
+
+  function renderGlLayers() {
+    if (!state.glMap || typeof global.maplibregl === 'undefined') return;
+    const ml = global.maplibregl;
+
+    state.glMarkerMap.forEach(function (marker) {
+      try { marker.remove(); } catch (_) {}
+    });
+    state.glMarkerMap.clear();
+
+    updateGlRouteLine();
 
     if (!state.stops.length) return;
-
-    /* Route polyline following stop sequence */
-    if (state.stops.length >= 2) {
-      const latlngs = state.stops.map(function (s) { return [s.lat, s.lng]; });
-      L.polyline(latlngs, {
-        color: '#3730A3',
-        weight: 3,
-        opacity: 0.72,
-        dashArray: '6 6'
-      }).addTo(state.leafletLayerGroup);
-    }
 
     for (let i = 0; i < state.clusters.length; i += 1) {
       const cl = state.clusters[i];
@@ -711,62 +794,67 @@
       const hotelCls = !isCluster && cl.isHotel ? ' is-hotel' : '';
       const activeCls = cl.id === state.activeClusterId ? ' is-active' : '';
 
-      const pillWidth = isCluster ? Math.max(46, cl.label.length * 9 + 22) : 30;
-      const iconHtml = isCluster
+      const wrap = document.createElement('div');
+      wrap.className = 'pin-icon-wrap';
+      wrap.style.cursor = 'pointer';
+      wrap.style.zIndex = cl.id === state.activeClusterId ? '10' : '1';
+      wrap.setAttribute('role', 'button');
+      wrap.setAttribute('tabindex', '0');
+      wrap.title = isCluster
+        ? 'Stops ' + cl.label + ' (tap to cycle)'
+        : '#' + cl.stops[0].num + ' ' + cl.stops[0].title;
+
+      wrap.innerHTML = isCluster
         ? '<div class="pin-cluster-pill' + urgentCls + activeCls + '">' + escapeHtml(cl.label) + '</div>'
         : '<div class="pin-marker' + urgentCls + hotelCls + activeCls + '">' + escapeHtml(cl.label) + '</div>';
 
-      const icon = L.divIcon({
-        className: 'pin-icon-wrap',
-        html: iconHtml,
-        iconSize: [pillWidth, 30],
-        iconAnchor: [pillWidth / 2, 15]
-      });
-
-      const marker = L.marker([cl.lat, cl.lng], {
-        icon: icon,
-        keyboard: true,
-        title: isCluster
-          ? 'Stops ' + cl.label + ' (tap to cycle)'
-          : '#' + cl.stops[0].num + ' ' + cl.stops[0].title
-      });
-
-      marker.on('click', function (e) {
-        if (e && e.originalEvent) {
-          L.DomEvent.stopPropagation(e.originalEvent);
-        }
+      wrap.addEventListener('click', function (e) {
+        e.stopPropagation();
         handleClusterTap(cl.id);
       });
 
-      marker.on('dblclick', function (e) {
-        if (e && e.originalEvent) {
-          L.DomEvent.stopPropagation(e.originalEvent);
-          L.DomEvent.preventDefault(e.originalEvent);
+      wrap.addEventListener('dblclick', function (e) {
+        e.stopPropagation();
+        e.preventDefault();
+      });
+
+      wrap.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handleClusterTap(cl.id);
         }
       });
 
-      marker.addTo(state.leafletLayerGroup);
-      state.leafletMarkerMap.set(cl.id, marker);
+      const marker = new ml.Marker({ element: wrap, anchor: 'center' })
+        .setLngLat([cl.lng, cl.lat])
+        .addTo(state.glMap);
+
+      state.glMarkerMap.set(cl.id, marker);
     }
   }
 
-  function fitLeafletBounds() {
-    if (!state.leafletMap || typeof global.L === 'undefined') return;
+  function fitGlBounds() {
+    if (!state.glMap || typeof global.maplibregl === 'undefined') return;
     if (!state.stops.length) {
-      state.leafletMap.setView([35.6812, 139.7671], 6);
+      state.glMap.jumpTo({ center: [139.7671, 35.6812], zoom: 5.5 });
       return;
     }
     if (state.clusters.length === 1) {
-      state.leafletMap.setView([state.clusters[0].lat, state.clusters[0].lng], 15, { animate: true });
+      state.glMap.easeTo({
+        center: [state.clusters[0].lng, state.clusters[0].lat],
+        zoom: 15,
+        duration: 450
+      });
       return;
     }
-    const bounds = global.L.latLngBounds(
-      state.stops.map(function (s) { return [s.lat, s.lng]; })
-    );
-    state.leafletMap.fitBounds(bounds, {
-      paddingTopLeft: [36, 76],
-      paddingBottomRight: [36, 44],
-      maxZoom: 16
+    const bounds = new global.maplibregl.LngLatBounds();
+    for (let i = 0; i < state.stops.length; i += 1) {
+      bounds.extend([state.stops[i].lng, state.stops[i].lat]);
+    }
+    state.glMap.fitBounds(bounds, {
+      padding: { top: 76, right: 36, bottom: 44, left: 36 },
+      maxZoom: 16,
+      duration: 450
     });
   }
 
@@ -804,7 +892,6 @@
     let w = rawW + padX * 2;
     let h = rawH + padY * 2;
 
-    /* Match host aspect ratio if measurable */
     if (dom.svgHost) {
       const rect = dom.svgHost.getBoundingClientRect();
       if (rect.width > 40 && rect.height > 40) {
@@ -1101,9 +1188,9 @@
     }
 
     renderSvgMap();
-    if (state.leafletState === 'ready' && state.leafletMap) {
-      renderLeafletLayers();
-      fitLeafletBounds();
+    if (state.glState === 'ready' && state.glMap) {
+      renderGlLayers();
+      fitGlBounds();
     }
   }
 
@@ -1116,9 +1203,13 @@
     renderPopup();
     updateActivePinHighlight();
 
-    if (state.activeMode === 'leaflet' && state.leafletState === 'ready' && state.leafletMap) {
-      const targetZoom = Math.max(state.leafletMap.getZoom(), 15);
-      state.leafletMap.setView([match.cluster.lat, match.cluster.lng], targetZoom, { animate: true });
+    if (state.activeMode === 'leaflet' && state.glState === 'ready' && state.glMap) {
+      const targetZoom = Math.max(state.glMap.getZoom(), 15);
+      state.glMap.easeTo({
+        center: [match.cluster.lng, match.cluster.lat],
+        zoom: targetZoom,
+        duration: 450
+      });
     } else if (state.svgEl) {
       const p = project(match.cluster.lat, match.cluster.lng);
       state.svgViewBox.x = p.x - state.svgViewBox.w / 2;
@@ -1138,16 +1229,16 @@
   }
 
   function fitRoute() {
-    if (state.activeMode === 'leaflet' && state.leafletState === 'ready' && state.leafletMap) {
-      fitLeafletBounds();
+    if (state.activeMode === 'leaflet' && state.glState === 'ready' && state.glMap) {
+      fitGlBounds();
     } else {
       resetSvgZoom();
     }
   }
 
   function invalidateSize() {
-    if (state.leafletState === 'ready' && state.leafletMap) {
-      state.leafletMap.invalidateSize(false);
+    if (state.glState === 'ready' && state.glMap) {
+      state.glMap.resize();
     }
     if (state.svgEl) {
       updateSvgDynamicScales();
@@ -1161,15 +1252,15 @@
       updateSvgDynamicScales();
       return 'svg';
     }
-    if (mode === 'leaflet') {
-      const ok = await ensureLeafletLoaded();
+    if (mode === 'leaflet' || mode === 'street') {
+      const ok = await ensureMapLibreLoaded();
       if (ok) {
         state.activeMode = 'leaflet';
         syncToolbarUI();
         setTimeout(function () {
           invalidateSize();
-          renderLeafletLayers();
-          fitLeafletBounds();
+          renderGlLayers();
+          fitGlBounds();
         }, 40);
         return 'leaflet';
       }
@@ -1179,7 +1270,7 @@
   }
 
   function toggleMode() {
-    if (state.activeMode === 'leaflet' && state.leafletState === 'ready') {
+    if (state.activeMode === 'leaflet' && state.glState === 'ready') {
       return setMode('svg');
     }
     return setMode('leaflet');
@@ -1237,10 +1328,14 @@
       }
 
       window.addEventListener('online', function () {
-        if (state.leafletState !== 'ready') {
-          ensureLeafletLoaded();
+        if (state.glState !== 'ready') {
+          ensureMapLibreLoaded();
         } else {
+          state.activeMode = 'leaflet';
           syncToolbarUI();
+          setTimeout(function () {
+            invalidateSize();
+          }, 60);
         }
       });
 
@@ -1256,12 +1351,12 @@
       });
     }
 
-    /* Render Offline SVG immediately so map is usable right away, then upgrade to Leaflet when online */
+    /* Render Offline SVG immediately so map is usable right away, then upgrade to MapLibre when online */
     renderSvgMap();
     syncToolbarUI();
 
     if (navigator.onLine) {
-      ensureLeafletLoaded();
+      ensureMapLibreLoaded();
     }
   }
 
@@ -1276,6 +1371,6 @@
     toggleMode: toggleMode,
     closePopup: closePopup,
     getMode: function () { return state.activeMode; },
-    isLeafletReady: function () { return state.leafletState === 'ready' && Boolean(state.leafletMap); }
+    isLeafletReady: function () { return state.glState === 'ready' && Boolean(state.glMap); }
   };
 })(window);

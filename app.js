@@ -18,7 +18,7 @@
   const STATE_STORAGE_KEY = 'jhb2027_state_v8';
   const STATE_SCHEMA_VERSION = 8;
   const HISTORY_STORAGE_KEY = 'jhb2027_history_v1';
-  const MAX_HISTORY_ENTRIES = 25;
+  const MAX_HISTORY_ENTRIES = 12;
 
   const runtime = {
     unlocked: false,
@@ -369,29 +369,54 @@
   function saveState(options) {
     const opts = options || {};
     if (!runtime.state || typeof runtime.state !== 'object') return false;
-    try {
-      const envelope = {
-        schemaVersion: STATE_SCHEMA_VERSION,
-        savedAt: new Date().toISOString(),
-        data: runtime.state
-      };
-      const serialized = JSON.stringify(envelope);
-      localStorage.setItem(STATE_STORAGE_KEY, serialized);
 
-      const label = opts.changeLabel || detectChangeLabel(runtime.lastSavedState, runtime.state);
-      if (!opts.skipHistory && runtime.lastSavedState) {
-        pushHistorySnapshot(runtime.lastSavedState, label);
-      }
-      runtime.lastSavedState = deepClone(runtime.state);
+    const envelope = {
+      schemaVersion: STATE_SCHEMA_VERSION,
+      savedAt: new Date().toISOString(),
+      data: runtime.state
+    };
+    const serialized = JSON.stringify(envelope);
 
-      updateAlertBadge();
-      if (!opts.skipSync && global.TripSync && typeof global.TripSync.markLocalChange === 'function') {
-        global.TripSync.markLocalChange(label);
+    function writeWithQuotaFallback() {
+      try {
+        localStorage.setItem(STATE_STORAGE_KEY, serialized);
+        return true;
+      } catch (_) {
+        /* Quota exceeded: shed oldest Change History snapshots and retry */
+        let hist = loadHistory();
+        while (hist.length > 0) {
+          hist = hist.slice(0, Math.floor(hist.length / 2));
+          try {
+            if (hist.length === 0) localStorage.removeItem(HISTORY_STORAGE_KEY);
+            else localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(hist));
+          } catch (__) {
+            try { localStorage.removeItem(HISTORY_STORAGE_KEY); } catch (___) {}
+            hist = [];
+          }
+          try {
+            localStorage.setItem(STATE_STORAGE_KEY, serialized);
+            return true;
+          } catch (__) {
+            /* keep trimming */
+          }
+        }
+        return false;
       }
-      return true;
-    } catch (_) {
-      return false;
     }
+
+    if (!writeWithQuotaFallback()) return false;
+
+    const label = opts.changeLabel || detectChangeLabel(runtime.lastSavedState, runtime.state);
+    if (!opts.skipHistory && runtime.lastSavedState) {
+      pushHistorySnapshot(runtime.lastSavedState, label);
+    }
+    runtime.lastSavedState = deepClone(runtime.state);
+
+    updateAlertBadge();
+    if (!opts.skipSync && global.TripSync && typeof global.TripSync.markLocalChange === 'function') {
+      global.TripSync.markLocalChange(label);
+    }
+    return true;
   }
 
   function applyRemoteState(nextState) {

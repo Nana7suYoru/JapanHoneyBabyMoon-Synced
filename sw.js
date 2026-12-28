@@ -1,10 +1,10 @@
 /* ==========================================================================
-   Japan 2027 — Service Worker (jhb2027-v8-mod-8)
-   Cache-first app shell | Network-first tiles, Photon API & encrypted vault
+   Japan 2027 — Service Worker (jhb2027-v8-mod-10)
+   Cache-first app shell | Network-first vector tiles, Photon API & vault
    ========================================================================== */
 
-const CACHE_SHELL = 'jhb2027-v8-mod-9';
-const CACHE_RUNTIME = 'jhb2027-v8-mod-runtime-9';
+const CACHE_SHELL = 'jhb2027-v8-mod-10';
+const CACHE_RUNTIME = 'jhb2027-v8-mod-runtime-10';
 const RUNTIME_MAX_ENTRIES = 300;
 
 const SHELL_ASSETS = [
@@ -25,6 +25,8 @@ const SHELL_ASSETS = [
 function isMapTileOrApi(url) {
   const host = url.hostname.toLowerCase();
   return (
+    host === 'tiles.openfreemap.org' ||
+    host.endsWith('.openfreemap.org') ||
     host === 'tile.openstreetmap.org' ||
     host.endsWith('.tile.openstreetmap.org') ||
     host === 'photon.komoot.io' ||
