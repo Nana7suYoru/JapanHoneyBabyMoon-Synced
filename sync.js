@@ -1,7 +1,8 @@
 /* ==========================================================================
    Japan 2027 — sync.js
    Two-way Google Sheet sync (Apps Script Web App bridge), offline queue,
-   reconnect auto-sync, and per-item Conflict Resolver modal.
+   reconnect auto-sync, per-item Conflict Resolver modal, Gemini bridge,
+   and encrypted vault auto-configuration.
    Zero hardcoded URLs, tokens, or trip data.
    ========================================================================== */
 
@@ -13,6 +14,7 @@
   const AUTO_SYNC_DEBOUNCE_MS = 2500;
   const RECONNECT_DELAY_MS = 1200;
   const FETCH_TIMEOUT_MS = 25000;
+  const GEMINI_TIMEOUT_MS = 45000;
   const MAX_QUEUE_ENTRIES = 50;
   const LARGE_PAYLOAD_WARN_BYTES = Math.floor(2.5 * 1024 * 1024); /* 2.5 MB */
 
@@ -134,6 +136,25 @@
   function isConfigured(cfg) {
     const c = cfg || loadConfig();
     return Boolean(c.webAppUrl && /^https:\/\//i.test(c.webAppUrl) && c.token);
+  }
+
+  function getConfig() {
+    return loadConfig();
+  }
+
+  function applyBundledConfig(bundled) {
+    if (!bundled || typeof bundled !== 'object') return false;
+    if (isConfigured()) return false; /* never overwrite an already-configured device */
+    const urlVal = String(bundled.webAppUrl || '').trim();
+    const tokVal = String(bundled.token || '').trim();
+    if (!/^https:\/\/script\.google\.com\//i.test(urlVal) || !tokVal) return false;
+    const saved = saveConfig({
+      webAppUrl: urlVal,
+      token: tokVal,
+      autoSync: typeof bundled.autoSync === 'boolean' ? bundled.autoSync : true
+    });
+    if (saved) updateTopBarUI();
+    return saved;
   }
 
   function loadMeta() {
@@ -306,7 +327,7 @@
     }
   }
 
-  async function gasPost(payloadObj) {
+  async function gasPost(payloadObj, timeoutMs) {
     const cfg = loadConfig();
     if (!isConfigured(cfg)) throw new Error('Sync URL and token are not configured.');
     const body = JSON.stringify(Object.assign({}, payloadObj, { token: cfg.token }));
@@ -315,7 +336,7 @@
     }
 
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(function () { ctrl.abort(); }, FETCH_TIMEOUT_MS) : null;
+    const timer = ctrl ? setTimeout(function () { ctrl.abort(); }, timeoutMs || FETCH_TIMEOUT_MS) : null;
     try {
       const res = await fetch(cfg.webAppUrl, {
         method: 'POST',
@@ -327,12 +348,28 @@
       return await parseGasResponse(res);
     } catch (err) {
       if (err && err.name === 'AbortError') {
-        throw new Error('Google Sheet upload timed out. Your edits remain queued locally.');
+        throw new Error('Request timed out. Try again when signal improves.');
       }
       throw err;
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  async function askGemini(req) {
+    if (!isConfigured()) {
+      throw new Error('Configure Google Sheet Sync in Tab 5 first.');
+    }
+    const payload = (typeof req === 'string')
+      ? { action: 'gemini_assist', prompt: req, context: {} }
+      : {
+          action: 'gemini_assist',
+          prompt: String((req && req.prompt) || ''),
+          audioBase64: String((req && req.audioBase64) || ''),
+          audioMimeType: String((req && req.audioMimeType) || ''),
+          context: (req && req.context) || {}
+        };
+    return await gasPost(payload, GEMINI_TIMEOUT_MS);
   }
 
   /* ------------------------------------------------------------------------
@@ -682,6 +719,7 @@
     ];
     const handledKeys = {
       updatedAt: true,
+      _syncConfig: true,
       days: true,
       takkyubinChecks: true,
       customMapLinks: true,
@@ -930,7 +968,10 @@
       const meta = loadMeta();
       meta.lastError = '';
       saveMeta(meta);
-      toast('Connected! Sheet revision: ' + res.revision + (res.updatedAt ? ' (' + formatShortTime(res.updatedAt) + ')' : ''), 'success');
+      const aiNote = typeof res.geminiConfigured === 'boolean'
+        ? (res.geminiConfigured ? ' · Gemini ready ✨' : ' · GEMINI_API_KEY not set')
+        : '';
+      toast('Connected! Sheet rev ' + res.revision + (res.updatedAt ? ' (' + formatShortTime(res.updatedAt) + ')' : '') + aiNote, 'success');
       return res;
     } catch (err) {
       const meta = loadMeta();
@@ -1260,7 +1301,7 @@
                 '<input id="syncCfgToken" class="input" type="password" autocomplete="new-password" placeholder="Paste token from Apps Script log" value="' + escapeHtml(cfg.token) + '" style="flex:1 1 200px;" />' +
                 '<button type="button" id="syncTokenToggleBtn" class="btn btn-secondary btn-sm" aria-label="Show or hide token">👁️</button>' +
               '</div>' +
-              '<span class="field-hint">Stored only in this browser&apos;s localStorage. Never committed to GitHub.</span>' +
+              '<span class="field-hint">Stored only in this browser&apos;s localStorage (or encrypted inside data.enc.json if bundled). Never committed in plaintext.</span>' +
             '</div>' +
             '<label class="check-row">' +
               '<input id="syncCfgAuto" type="checkbox"' + (cfg.autoSync ? ' checked' : '') + ' />' +
@@ -1376,9 +1417,12 @@
     pushNow: pushNow,
     pullNow: pullNow,
     ping: ping,
+    askGemini: askGemini,
     handleTopBarClick: handleTopBarClick,
     mountPanel: mountPanel,
     openConflictModal: openConflictModal,
-    isConfigured: isConfigured
+    isConfigured: isConfigured,
+    getConfig: getConfig,
+    applyBundledConfig: applyBundledConfig
   };
 })(window);

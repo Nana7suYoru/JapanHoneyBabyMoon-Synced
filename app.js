@@ -5,11 +5,10 @@
    - Persistent Theme manager (Auto / Light / Dark via jhb2027_theme_v1)
    - Rolling Change History & Undo stack (12 snapshots, attachment-safe)
    - Lock/Unlock flow via TripCrypto.decryptFromUrl('./data.enc.json')
+     * Auto-configures Google Sheet Sync if _syncConfig is bundled in vault
    - Shared Modal, Toast (with inline Undo action), Clipboard, and Tab Router
-   - Top-bar Allergy Card (JP + EN, Full-Screen toggle, Copy JP, waiter phrases)
-   - Top-bar Alerts (deferred sorting snapshot, Browser Notification test, .ics export)
-   - Top-bar Sync hook & PWA / Sync tab (Appearance + Sync + History + Export + Reset)
-   - Service Worker registration and bootApp()
+   - Top-bar Allergy Card, Alerts, Ask Gemini, Sync, and Lock
+   - Tab 5 PWA / Sync (Appearance + Sync + History + Export + Reset)
    Zero plaintext trip data in source.
    ========================================================================== */
 
@@ -132,7 +131,6 @@
     }
   }
 
-  /* Apply saved/system theme immediately so Lock Screen matches on first paint */
   initTheme();
 
   /* ------------------------------------------------------------------------
@@ -517,7 +515,9 @@
 
   function applyRemoteState(nextState) {
     if (!nextState || typeof nextState !== 'object') return false;
-    runtime.state = deepClone(nextState);
+    const clean = deepClone(nextState);
+    if ('_syncConfig' in clean) delete clean._syncConfig;
+    runtime.state = clean;
     const ok = saveState({ skipSync: true, changeLabel: 'Synced from Google Sheet' });
     renderAllModules();
     return ok;
@@ -913,8 +913,6 @@
   function openAlertsModal() {
     const alerts = getAlertsArray(runtime.state);
 
-    /* Deferred sorting snapshot: freeze display order on modal open so
-       checking items off never jumps rows under the user's finger. */
     const snapshotIds = alerts
       .map(function (a, idx) {
         return {
@@ -1011,7 +1009,6 @@
               toast('Could not save alert state.', 'error');
               return;
             }
-            /* Re-render using the SAME snapshot order so row does not jump */
             renderSnapshotList();
           });
         }
@@ -1113,6 +1110,7 @@
       ? new Date(storedMeta.savedAt).toLocaleString()
       : 'Not modified locally';
     const summary = global.TripCrypto ? global.TripCrypto.summarizePayload(runtime.state) : { keys: 0, items: [] };
+    const syncConfigured = Boolean(global.TripSync && typeof global.TripSync.isConfigured === 'function' && global.TripSync.isConfigured());
 
     const summaryPills = summary.items.map(function (it) {
       return '<span class="pill pill-indigo">' + escapeHtml(it.label) + ': ' + it.count + '</span>';
@@ -1151,16 +1149,12 @@
 
       (summaryPills ? ('<div class="row-wrap" style="margin-bottom:14px;">' + summaryPills + '</div>') : '') +
 
-      /* Card 0: Appearance & Theme (Auto / Light / Dark) */
       renderAppearanceCardHtml() +
 
-      /* Card 1: Google Sheet Two-Way Sync (mounted by sync.js) */
       '<div id="syncBridgeHost"></div>' +
 
-      /* Card 2: Change History & Undo */
       renderHistoryCardHtml() +
 
-      /* Card 3: Export Encrypted data.enc.json */
       '<section class="card">' +
         '<div class="card-head">' +
           '<h3 class="card-title">🔐 Export Encrypted data.enc.json (GitHub Pages Ready)</h3>' +
@@ -1179,6 +1173,10 @@
                 '<input id="syncPw2" class="input" type="password" autocomplete="new-password" placeholder="Leave blank for single passcode" />' +
               '</div>' +
             '</div>' +
+            '<label class="check-row">' +
+              '<input id="syncBundleCfg" type="checkbox"' + (syncConfigured ? ' checked' : ' disabled') + ' />' +
+              '<span>Bundle Google Sheet Sync URL &amp; SYNC_TOKEN inside encrypted vault' + (syncConfigured ? ' (auto-configures second devices on unlock)' : ' (configure Sync above first)') + '</span>' +
+            '</label>' +
             '<div class="row-wrap">' +
               '<button id="syncExportEncBtn" type="submit" class="btn btn-primary btn-sm">🔒 Encrypt &amp; Download data.enc.json</button>' +
             '</div>' +
@@ -1186,7 +1184,6 @@
         '</div>' +
       '</section>' +
 
-      /* Card 4: Plaintext JSON Backup & Import */
       '<section class="card">' +
         '<div class="card-head">' +
           '<h3 class="card-title">💾 Plaintext JSON Backup &amp; Import</h3>' +
@@ -1202,7 +1199,6 @@
         '</div>' +
       '</section>' +
 
-      /* Card 5: Danger Zone (Reset & Lock) */
       '<section class="card danger-zone">' +
         '<div class="card-head" style="background:transparent;border-bottom-color:var(--crimson-border);">' +
           '<h3 class="card-title" style="color:var(--crimson-dark);">⚠️ Reset &amp; Session Controls</h3>' +
@@ -1216,7 +1212,6 @@
         '</div>' +
       '</section>';
 
-    /* Bind Appearance / Theme buttons */
     host.querySelectorAll('[data-theme-choice]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         const choice = btn.getAttribute('data-theme-choice');
@@ -1229,7 +1224,6 @@
       global.TripSync.mountPanel(qs('syncBridgeHost'));
     }
 
-    /* Bind Change History buttons */
     host.querySelectorAll('[data-restore-hist]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         const hid = btn.getAttribute('data-restore-hist');
@@ -1250,7 +1244,6 @@
       });
     }
 
-    /* Bind Sync Tab actions */
     const encForm = qs('syncEncryptForm');
     if (encForm) {
       encForm.addEventListener('submit', async function (e) {
@@ -1272,20 +1265,37 @@
           labels.push('Passcode 2');
         }
 
+        const bundleCfg = Boolean(qs('syncBundleCfg') && qs('syncBundleCfg').checked);
+        const payloadToEncrypt = deepClone(runtime.state);
+        if ('_syncConfig' in payloadToEncrypt) delete payloadToEncrypt._syncConfig;
+        if (
+          bundleCfg &&
+          global.TripSync &&
+          typeof global.TripSync.isConfigured === 'function' &&
+          global.TripSync.isConfigured() &&
+          typeof global.TripSync.getConfig === 'function'
+        ) {
+          payloadToEncrypt._syncConfig = global.TripSync.getConfig();
+        }
+
         const btn = qs('syncExportEncBtn');
         if (btn) btn.disabled = true;
         toast('Encrypting & self-checking vault…');
 
         try {
           const res = await global.TripCrypto.exportEncryptedFile(
-            runtime.state,
+            payloadToEncrypt,
             passcodes,
             'data.enc.json',
             { labels: labels }
           );
           if (qs('syncPw1')) qs('syncPw1').value = '';
           if (qs('syncPw2')) qs('syncPw2').value = '';
-          toast('Downloaded verified data.enc.json (' + formatBytes(res.bytes) + ').', 'success');
+          toast(
+            'Downloaded verified data.enc.json (' + formatBytes(res.bytes) + ')' +
+            (payloadToEncrypt._syncConfig ? ' with Sync bundled.' : '.'),
+            'success'
+          );
         } catch (err) {
           toast(err && err.message ? err.message : 'Encryption failed.', 'error');
         } finally {
@@ -1325,7 +1335,9 @@
           if (!window.confirm('Replace current local trip state with "' + loaded.name + '"?')) return;
 
           const prev = runtime.state;
-          runtime.state = loaded.data;
+          const clean = deepClone(loaded.data);
+          if ('_syncConfig' in clean) delete clean._syncConfig;
+          runtime.state = clean;
           if (!saveState({ changeLabel: 'Imported JSON backup' })) {
             runtime.state = prev;
             toast('Import failed: data exceeds browser storage quota.', 'error');
@@ -1473,11 +1485,23 @@
       const unlocked = await global.TripCrypto.decryptFromUrl(passcode, './data.enc.json');
       dom.passcodeInput.value = '';
 
+      /* Extract bundled Sync credentials (if present) and strip from trip state */
+      let autoConfiguredSync = false;
+      if (unlocked.data && unlocked.data._syncConfig && typeof unlocked.data._syncConfig === 'object') {
+        if (global.TripSync && typeof global.TripSync.applyBundledConfig === 'function') {
+          autoConfiguredSync = Boolean(global.TripSync.applyBundledConfig(unlocked.data._syncConfig));
+        }
+        delete unlocked.data._syncConfig;
+      }
+
       runtime.vaultSnapshot = deepClone(unlocked.data);
       runtime.activeSlotLabel = unlocked.slotLabel || 'Passcode';
 
       const stored = loadStoredState();
       runtime.state = stored ? stored.data : deepClone(unlocked.data);
+      if (runtime.state && '_syncConfig' in runtime.state) {
+        delete runtime.state._syncConfig;
+      }
       runtime.lastSavedState = deepClone(runtime.state);
       runtime.unlocked = true;
 
@@ -1488,10 +1512,11 @@
       renderAllModules();
       switchTab('itinerary');
 
+      const syncNote = autoConfiguredSync ? ' · Sync auto-configured ☁️' : '';
       toast(
-        stored
+        (stored
           ? 'Unlocked (' + runtime.activeSlotLabel + ') with local edits restored.'
-          : 'Vault unlocked (' + runtime.activeSlotLabel + ').',
+          : 'Vault unlocked (' + runtime.activeSlotLabel + ').') + syncNote,
         'success'
       );
 
@@ -1508,6 +1533,9 @@
 
   function lockApp() {
     closeModal();
+    if (global.UIAssistant && typeof global.UIAssistant.clearSession === 'function') {
+      global.UIAssistant.clearSession();
+    }
     if (global.TripSync && typeof global.TripSync.onLock === 'function') {
       global.TripSync.onLock();
     }
@@ -1569,6 +1597,7 @@
       allergyCardBtn: qs('allergyCardBtn'),
       alertsBtn: qs('alertsBtn'),
       alertCountBadge: qs('alertCountBadge'),
+      askGeminiBtn: qs('askGeminiBtn'),
       syncTopBtn: qs('syncTopBtn'),
       lockAppBtn: qs('lockAppBtn'),
       bottomNav: qs('bottomNav'),
@@ -1601,6 +1630,14 @@
 
     if (dom.alertsBtn) {
       dom.alertsBtn.addEventListener('click', openAlertsModal);
+    }
+
+    if (dom.askGeminiBtn) {
+      dom.askGeminiBtn.addEventListener('click', function () {
+        if (global.UIAssistant && typeof global.UIAssistant.openModal === 'function') {
+          global.UIAssistant.openModal();
+        }
+      });
     }
 
     if (dom.syncTopBtn) {
@@ -1661,6 +1698,7 @@
     getState: getState,
     saveState: saveState,
     applyRemoteState: applyRemoteState,
+    refreshAll: renderAllModules,
     getTheme: function () { return runtime.themePref; },
     getResolvedTheme: function () { return runtime.resolvedTheme; },
     setTheme: function (pref) { return applyTheme(pref, { persist: true }); },
