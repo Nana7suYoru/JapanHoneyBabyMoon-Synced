@@ -6,6 +6,8 @@
    - Rolling Change History & Undo stack (12 snapshots, attachment-safe)
    - Lock/Unlock flow via TripCrypto.decryptFromUrl('./data.enc.json')
      * Auto-configures Google Sheet Sync if _syncConfig is bundled in vault
+   - Secret ?demo=1 Interactive Sandbox (loads ./demo.json in memory only;
+     never reads/writes localStorage trip data, Sync tokens, or Gemini API)
    - Shared Modal, Toast (with inline Undo action), Clipboard, and Tab Router
    - Top-bar Allergy Card, Alerts, Ask Gemini, Sync, and Lock
    - Tab 5 PWA / Sync (Appearance + Sync + History + Export + Reset)
@@ -23,6 +25,8 @@
 
   const runtime = {
     unlocked: false,
+    demoMode: false,
+    demoHistory: [],
     activeTab: 'itinerary',
     state: null,
     lastSavedState: null,
@@ -41,6 +45,15 @@
 
   function qs(id) {
     return document.getElementById(id);
+  }
+
+  function isDemoUrl() {
+    try {
+      const params = new URLSearchParams(global.location.search || '');
+      return params.get('demo') === '1';
+    } catch (_) {
+      return false;
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -93,7 +106,7 @@
     runtime.themePref = normalized;
     runtime.resolvedTheme = resolved;
 
-    if (opts.persist !== false) {
+    if (opts.persist !== false && !runtime.demoMode) {
       try {
         localStorage.setItem(THEME_STORAGE_KEY, normalized);
       } catch (_) {}
@@ -286,7 +299,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     Rolling Change History & Undo Stack (stored separately from vault state)
+     Rolling Change History & Undo Stack (in-memory during Demo Mode)
      Strips heavy attachment dataUrls so history never hits storage quota.
      ------------------------------------------------------------------------ */
   function stripHeavyData(stateObj) {
@@ -371,6 +384,9 @@
   }
 
   function loadHistory() {
+    if (runtime.demoMode) {
+      return runtime.demoHistory.slice();
+    }
     try {
       const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
       if (!raw) return [];
@@ -383,6 +399,10 @@
 
   function saveHistory(list) {
     let items = Array.isArray(list) ? list.slice(0, MAX_HISTORY_ENTRIES) : [];
+    if (runtime.demoMode) {
+      runtime.demoHistory = items;
+      return true;
+    }
     while (items.length >= 0) {
       try {
         localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(items));
@@ -441,9 +461,13 @@
   }
 
   function clearHistory() {
-    try {
-      localStorage.removeItem(HISTORY_STORAGE_KEY);
-    } catch (_) {}
+    if (runtime.demoMode) {
+      runtime.demoHistory = [];
+    } else {
+      try {
+        localStorage.removeItem(HISTORY_STORAGE_KEY);
+      } catch (_) {}
+    }
     runtime.lastHistoryId = null;
     if (runtime.activeTab === 'sync') renderSyncTab();
   }
@@ -455,6 +479,7 @@
   /* ------------------------------------------------------------------------
      Versioned localStorage State Manager
      saveState() strictly returns true on success, false on QuotaExceededError
+     In Demo Mode: stays strictly in memory (zero localStorage or Sync writes)
      ------------------------------------------------------------------------ */
   function getState() {
     return runtime.state;
@@ -463,6 +488,16 @@
   function saveState(options) {
     const opts = options || {};
     if (!runtime.state || typeof runtime.state !== 'object') return false;
+
+    if (runtime.demoMode) {
+      const demoLabel = opts.changeLabel || detectChangeLabel(runtime.lastSavedState, runtime.state);
+      if (!opts.skipHistory && runtime.lastSavedState) {
+        pushHistorySnapshot(runtime.lastSavedState, demoLabel);
+      }
+      runtime.lastSavedState = deepClone(runtime.state);
+      updateAlertBadge();
+      return true;
+    }
 
     const envelope = {
       schemaVersion: STATE_SCHEMA_VERSION,
@@ -514,6 +549,7 @@
   }
 
   function applyRemoteState(nextState) {
+    if (runtime.demoMode) return false;
     if (!nextState || typeof nextState !== 'object') return false;
     const clean = deepClone(nextState);
     if ('_syncConfig' in clean) delete clean._syncConfig;
@@ -552,6 +588,7 @@
   }
 
   function getStoredBytes() {
+    if (runtime.demoMode) return 0;
     try {
       const raw = localStorage.getItem(STATE_STORAGE_KEY);
       return raw ? new Blob([raw]).size : 0;
@@ -1067,7 +1104,7 @@
     let bodyInner = '';
 
     if (!history.length) {
-      bodyInner = '<p class="small muted">No local edits recorded yet. Every edit automatically saves a restorable snapshot here (up to ' + MAX_HISTORY_ENTRIES + ' steps).</p>';
+      bodyInner = '<p class="small muted">No edits recorded yet. Every edit automatically saves a restorable snapshot here (up to ' + MAX_HISTORY_ENTRIES + ' steps).</p>';
     } else {
       const rows = history.map(function (entry) {
         return (
@@ -1104,17 +1141,90 @@
     const host = qs('syncRoot');
     if (!host) return;
 
+    const summary = global.TripCrypto ? global.TripCrypto.summarizePayload(runtime.state) : { keys: 0, items: [] };
+    const summaryPills = summary.items.map(function (it) {
+      return '<span class="pill pill-indigo">' + escapeHtml(it.label) + ': ' + it.count + '</span>';
+    }).join(' ');
+
+    if (runtime.demoMode) {
+      host.innerHTML =
+        '<div class="view-head">' +
+          '<div>' +
+            '<h2 class="view-title">Interactive Demo Sandbox</h2>' +
+            '<p class="view-sub">Safe preview using sample data — edits stay in temporary memory only</p>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="stop-callout" style="margin-bottom:14px;">' +
+          '🧪 <strong>Demo Mode Active:</strong> Feel free to explore the map, switch Light/Dark mode, add stops, check off alerts, or log sample yen expenses. ' +
+          'Nothing is saved to disk, and Google Sheet Sync, Vault Export, and Ask Gemini are disabled so private data stays locked.' +
+        '</div>' +
+
+        (summaryPills ? ('<div class="row-wrap" style="margin-bottom:14px;">' + summaryPills + '</div>') : '') +
+
+        renderAppearanceCardHtml() +
+
+        renderHistoryCardHtml() +
+
+        '<section class="card">' +
+          '<div class="card-head">' +
+            '<h3 class="card-title">🔒 Demo Session Controls</h3>' +
+            '<span class="pill pill-gray">Sandbox</span>' +
+          '</div>' +
+          '<div class="card-body">' +
+            '<div class="row-wrap">' +
+              '<button id="syncResetBtn" type="button" class="btn btn-secondary btn-sm">🔄 Reset Sample Edits</button>' +
+              '<button id="syncLockBtn" type="button" class="btn btn-primary btn-sm">🔒 Exit Demo to Lock Screen</button>' +
+            '</div>' +
+          '</div>' +
+        '</section>';
+
+      host.querySelectorAll('[data-theme-choice]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const choice = btn.getAttribute('data-theme-choice');
+          const resolved = applyTheme(choice, { persist: false });
+          toast('Theme set to ' + formatThemeBadgeText(choice, resolved) + '.', 'success');
+        });
+      });
+
+      host.querySelectorAll('[data-restore-hist]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const hid = btn.getAttribute('data-restore-hist');
+          if (hid) restoreHistory(hid);
+        });
+      });
+
+      const clearHistBtn = qs('syncClearHistBtn');
+      if (clearHistBtn) {
+        clearHistBtn.addEventListener('click', function () {
+          clearHistory();
+          toast('Demo history cleared.', 'success');
+        });
+      }
+
+      const resetBtn = qs('syncResetBtn');
+      if (resetBtn) {
+        resetBtn.addEventListener('click', function () {
+          if (!runtime.vaultSnapshot) return;
+          runtime.state = deepClone(runtime.vaultSnapshot);
+          runtime.lastSavedState = deepClone(runtime.state);
+          runtime.demoHistory = [];
+          renderAllModules();
+          toast('Reset demo back to clean sample data.', 'success');
+        });
+      }
+
+      const lockBtn = qs('syncLockBtn');
+      if (lockBtn) lockBtn.addEventListener('click', lockApp);
+      return;
+    }
+
     const storedBytes = getStoredBytes();
     const storedMeta = loadStoredState();
     const savedAtStr = storedMeta && storedMeta.savedAt
       ? new Date(storedMeta.savedAt).toLocaleString()
       : 'Not modified locally';
-    const summary = global.TripCrypto ? global.TripCrypto.summarizePayload(runtime.state) : { keys: 0, items: [] };
     const syncConfigured = Boolean(global.TripSync && typeof global.TripSync.isConfigured === 'function' && global.TripSync.isConfigured());
-
-    const summaryPills = summary.items.map(function (it) {
-      return '<span class="pill pill-indigo">' + escapeHtml(it.label) + ': ' + it.count + '</span>';
-    }).join(' ');
 
     host.innerHTML =
       '<div class="view-head">' +
@@ -1449,7 +1559,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     Unlock & Lock Flows
+     Unlock, Demo Sandbox & Lock Flows
      ------------------------------------------------------------------------ */
   function setLockError(msg) {
     if (!dom.lockError) return;
@@ -1464,6 +1574,51 @@
 
   function setLockStatus(msg) {
     if (dom.lockStatus) dom.lockStatus.textContent = msg || '';
+  }
+
+  async function enterDemoMode() {
+    setLockError('');
+    setLockStatus('Loading interactive demo sandbox…');
+    try {
+      const res = await fetch('./demo.json', { cache: 'no-store' });
+      if (!res.ok) throw new Error('Demo file unavailable');
+      const data = await res.json();
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error('Invalid demo payload');
+      }
+      if ('_syncConfig' in data) delete data._syncConfig;
+
+      runtime.demoMode = true;
+      runtime.demoHistory = [];
+      runtime.unlocked = true;
+      runtime.activeSlotLabel = 'Demo Sandbox';
+      runtime.vaultSnapshot = deepClone(data);
+      runtime.state = deepClone(data);
+      runtime.lastSavedState = deepClone(data);
+
+      if (dom.lockScreen) dom.lockScreen.classList.add('hidden');
+      if (dom.appShell) dom.appShell.classList.remove('hidden');
+
+      setLockStatus('');
+      renderAllModules();
+      switchTab('itinerary');
+
+      const syncBadge = qs('syncCountBadge');
+      if (syncBadge) {
+        syncBadge.setAttribute('data-count', '0');
+        syncBadge.textContent = '';
+      }
+      if (dom.syncTopBtn) {
+        dom.syncTopBtn.title = 'Sync disabled in Demo Mode';
+      }
+
+      toast('🧪 Demo Mode active — explore freely! Edits stay in temporary memory only.', 'success', { duration: 4800 });
+    } catch (_) {
+      /* If demo.json is deleted, gracefully fall back to the normal Lock Screen */
+      runtime.demoMode = false;
+      setLockStatus('');
+      if (dom.passcodeInput) dom.passcodeInput.focus();
+    }
   }
 
   async function handleUnlockSubmit(e) {
@@ -1494,6 +1649,7 @@
         delete unlocked.data._syncConfig;
       }
 
+      runtime.demoMode = false;
       runtime.vaultSnapshot = deepClone(unlocked.data);
       runtime.activeSlotLabel = unlocked.slotLabel || 'Passcode';
 
@@ -1536,14 +1692,24 @@
     if (global.UIAssistant && typeof global.UIAssistant.clearSession === 'function') {
       global.UIAssistant.clearSession();
     }
-    if (global.TripSync && typeof global.TripSync.onLock === 'function') {
+    if (!runtime.demoMode && global.TripSync && typeof global.TripSync.onLock === 'function') {
       global.TripSync.onLock();
     }
+    const wasDemo = runtime.demoMode;
+    runtime.demoMode = false;
+    runtime.demoHistory = [];
     runtime.unlocked = false;
     runtime.state = null;
     runtime.lastSavedState = null;
     runtime.vaultSnapshot = null;
     runtime.activeSlotLabel = '';
+
+    if (wasDemo && global.history && typeof global.history.replaceState === 'function') {
+      try {
+        const cleanUrl = global.location.pathname + global.location.hash;
+        global.history.replaceState({}, '', cleanUrl);
+      } catch (_) {}
+    }
 
     if (dom.appShell) dom.appShell.classList.add('hidden');
     if (dom.lockScreen) dom.lockScreen.classList.remove('hidden');
@@ -1553,7 +1719,7 @@
       dom.passcodeInput.focus();
     }
     setLockError('');
-    setLockStatus('Vault locked.');
+    setLockStatus(wasDemo ? 'Exited Demo Mode.' : 'Vault locked.');
   }
 
   /* ------------------------------------------------------------------------
@@ -1634,6 +1800,10 @@
 
     if (dom.askGeminiBtn) {
       dom.askGeminiBtn.addEventListener('click', function () {
+        if (runtime.demoMode) {
+          toast('✨ Ask Gemini (Voice & Text) is disabled in Demo Mode.', 'warn');
+          return;
+        }
         if (global.UIAssistant && typeof global.UIAssistant.openModal === 'function') {
           global.UIAssistant.openModal();
         }
@@ -1642,6 +1812,10 @@
 
     if (dom.syncTopBtn) {
       dom.syncTopBtn.addEventListener('click', function () {
+        if (runtime.demoMode) {
+          toast('☁️ Google Sheet Two-Way Sync is disabled in Demo Mode.', 'warn');
+          return;
+        }
         if (global.TripSync && typeof global.TripSync.handleTopBarClick === 'function') {
           global.TripSync.handleTopBarClick();
         } else {
@@ -1686,7 +1860,9 @@
 
     registerServiceWorker();
 
-    if (dom.passcodeInput) {
+    if (isDemoUrl()) {
+      enterDemoMode();
+    } else if (dom.passcodeInput) {
       dom.passcodeInput.focus();
     }
   }
@@ -1695,13 +1871,14 @@
     STATE_STORAGE_KEY: STATE_STORAGE_KEY,
     STATE_SCHEMA_VERSION: STATE_SCHEMA_VERSION,
     THEME_STORAGE_KEY: THEME_STORAGE_KEY,
+    isDemoMode: function () { return runtime.demoMode; },
     getState: getState,
     saveState: saveState,
     applyRemoteState: applyRemoteState,
     refreshAll: renderAllModules,
     getTheme: function () { return runtime.themePref; },
     getResolvedTheme: function () { return runtime.resolvedTheme; },
-    setTheme: function (pref) { return applyTheme(pref, { persist: true }); },
+    setTheme: function (pref) { return applyTheme(pref, { persist: !runtime.demoMode }); },
     getHistory: loadHistory,
     getLastHistoryId: getLastHistoryId,
     restoreHistory: restoreHistory,
